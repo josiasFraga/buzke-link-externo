@@ -3,6 +3,7 @@ import { AlertTriangle, CheckCircle2, Copy, CreditCard, Loader2, QrCode } from '
 import QRCode from 'qrcode';
 import { Appointment, AppointmentPaymentMethod, AppointmentPaymentResult, Service } from '../types';
 import { buildPublicApiUrl } from '../lib/public-api';
+import { encryptPagBankCard } from '../lib/pagbank-card-encryption';
 import useAuthStore from '../store/authStore';
 
 interface PaymentCheckoutProps {
@@ -670,35 +671,63 @@ const PaymentCheckout: React.FC<PaymentCheckoutProps> = ({ appointment, service,
     setCopySuccess(false);
     setGeneratedQrCodeSrc(null);
 
-    const payload = {
-      cpf: onlyDigits(form.cpf),
-      telefone: onlyDigits(form.telefone),
-      forma_pagamento_id: getPaymentMethodId(selectedMethod),
-      payment_id: appointment.payment.paymentId,
-      ...(selectedMethod === 'cartao' && selectedCardId && {
-        cc_id: selectedCardId,
-        cc_secure_code: onlyDigits(form.cc_secure_code),
-        ...(isUsingNewCard && {
-          cc_number: onlyDigits(form.cc_number),
-          cc_name: form.cc_name.trim(),
-          cc_expiry: form.cc_expiry.trim(),
-          cc_holder_name: form.cc_holder_name.trim(),
-          cc_holder_email: form.cc_holder_email.trim(),
-          cc_holder_ddi: form.cc_holder_ddi.trim() || '55',
-          cc_holder_phone: onlyDigits(form.cc_holder_phone || form.telefone),
-          cc_holder_cpf: onlyDigits(form.cc_holder_cpf || form.cpf),
-          cc_holder_cep: onlyDigits(form.cc_holder_cep),
-          cc_holder_neighborhood: form.cc_holder_neighborhood.trim(),
-          cc_billing_city: form.cc_billing_city.trim(),
-          cc_billing_uf: form.cc_billing_uf.trim().toUpperCase(),
-          cc_address: form.cc_address.trim(),
-          cc_address_number: form.cc_address_number.trim(),
-          cc_address_complement: form.cc_address_complement.trim() || undefined,
-        }),
-      }),
-    };
-
     try {
+      const isPagBank = appointment.payment.gateway === 'pagbank';
+      let encryptedCard: string | null = null;
+      if (selectedMethod === 'cartao' && isUsingNewCard && isPagBank) {
+        const keyResponse = await fetch(buildPublicApiUrl(`/payments/appointment-checkout/${appointment.payment.paymentId}/pagbank-public-key`), {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const keyData = await keyResponse.json();
+        if (!keyResponse.ok || typeof keyData.public_key !== 'string') {
+          throw new Error(keyData.message || 'Não foi possível preparar a criptografia segura do cartão.');
+        }
+
+        encryptedCard = await encryptPagBankCard({
+          publicKey: keyData.public_key,
+          holder: form.cc_holder_name.trim(),
+          number: form.cc_number,
+          expiry: form.cc_expiry,
+          securityCode: form.cc_secure_code,
+        });
+      }
+
+      const payload = {
+        cpf: onlyDigits(form.cpf),
+        telefone: onlyDigits(form.telefone),
+        forma_pagamento_id: getPaymentMethodId(selectedMethod),
+        payment_id: appointment.payment.paymentId,
+        ...(selectedMethod === 'cartao' && selectedCardId && {
+          cc_id: selectedCardId,
+          ...(!isPagBank || isUsingSavedCard ? { cc_secure_code: onlyDigits(form.cc_secure_code) } : {}),
+          ...(isUsingNewCard && {
+            ...(encryptedCard
+              ? {
+                  cc_encrypted: encryptedCard,
+                  cc_last_four: onlyDigits(form.cc_number).slice(-4),
+                }
+              : {
+                  cc_number: onlyDigits(form.cc_number),
+                  cc_expiry: form.cc_expiry.trim(),
+                  cc_secure_code: onlyDigits(form.cc_secure_code),
+                }),
+            cc_name: form.cc_name.trim(),
+            cc_holder_name: form.cc_holder_name.trim(),
+            cc_holder_email: form.cc_holder_email.trim(),
+            cc_holder_ddi: form.cc_holder_ddi.trim() || '55',
+            cc_holder_phone: onlyDigits(form.cc_holder_phone || form.telefone),
+            cc_holder_cpf: onlyDigits(form.cc_holder_cpf || form.cpf),
+            cc_holder_cep: onlyDigits(form.cc_holder_cep),
+            cc_holder_neighborhood: form.cc_holder_neighborhood.trim(),
+            cc_billing_city: form.cc_billing_city.trim(),
+            cc_billing_uf: form.cc_billing_uf.trim().toUpperCase(),
+            cc_address: form.cc_address.trim(),
+            cc_address_number: form.cc_address_number.trim(),
+            cc_address_complement: form.cc_address_complement.trim() || undefined,
+          }),
+        }),
+      };
+
       const response = await fetch(buildPublicApiUrl('/payments/pay-appointments'), {
         method: 'POST',
         headers: {
@@ -717,8 +746,15 @@ const PaymentCheckout: React.FC<PaymentCheckoutProps> = ({ appointment, service,
       const normalizedResult = normalizePaymentResult(data);
       setPaymentResult(normalizedResult);
 
-      if (selectedMethod === 'cartao') {
+      if (normalizedResult.appointmentStatus === 'confirmed') {
         onPaymentComplete(normalizedResult);
+      } else if (selectedMethod === 'cartao') {
+        const status = normalizedResult.paymentStatus;
+        throw new Error(
+          status === 'PENDING' || status === 'AWAITING_RISK_ANALYSIS'
+            ? 'Pagamento ainda não confirmado. Aguarde a aprovação antes de considerar a reserva confirmada.'
+            : `Pagamento não confirmado${status ? ` (${status})` : ''}. O agendamento continua aguardando pagamento.`
+        );
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Não foi possível iniciar o pagamento.');
