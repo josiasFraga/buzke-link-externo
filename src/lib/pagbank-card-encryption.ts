@@ -83,7 +83,7 @@ export async function encryptPagBankCard(params: {
     securityCode: params.securityCode.replace(/\D/g, ''),
   });
 
-  if (result.hasErrors || !result.encryptedCard) {
+  if (result.hasErrors || typeof result.encryptedCard !== 'string' || !result.encryptedCard.trim()) {
     const details = result.errors?.map((error) => error.message || error.code).filter(Boolean).join(', ');
     throw new Error(details || 'Não foi possível criptografar os dados do cartão.');
   }

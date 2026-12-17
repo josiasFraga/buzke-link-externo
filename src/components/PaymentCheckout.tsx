@@ -672,7 +672,7 @@ const PaymentCheckout: React.FC<PaymentCheckoutProps> = ({ appointment, service,
     setGeneratedQrCodeSrc(null);
 
     try {
-      const isPagBank = appointment.payment.gateway === 'pagbank';
+      const isPagBank = appointment.payment.gateway !== 'asaas';
       let encryptedCard: string | null = null;
       if (selectedMethod === 'cartao' && isUsingNewCard && isPagBank) {
         const keyResponse = await fetch(buildPublicApiUrl(`/payments/appointment-checkout/${appointment.payment.paymentId}/pagbank-public-key`), {
@@ -701,7 +701,7 @@ const PaymentCheckout: React.FC<PaymentCheckoutProps> = ({ appointment, service,
           cc_id: selectedCardId,
           ...(!isPagBank || isUsingSavedCard ? { cc_secure_code: onlyDigits(form.cc_secure_code) } : {}),
           ...(isUsingNewCard && {
-            ...(encryptedCard
+            ...(isPagBank
               ? {
                   cc_encrypted: encryptedCard,
                   cc_last_four: onlyDigits(form.cc_number).slice(-4),

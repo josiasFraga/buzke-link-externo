@@ -33,6 +33,11 @@ describe('encryptPagBankCard', () => {
     await expect(encryptPagBankCard(params)).rejects.toThrow('INVALID_NUMBER');
   });
 
+  it('rejects an empty encrypted card returned by the SDK', async () => {
+    window.PagSeguro = { encryptCard: vi.fn().mockReturnValue({ encryptedCard: '   ' }) };
+    await expect(encryptPagBankCard(params)).rejects.toThrow('criptografar');
+  });
+
   it('loads the SDK without including card data in the script URL or HTML', async () => {
     const promise = encryptPagBankCard(params);
     const script = document.getElementById('pagbank-checkout-sdk') as HTMLScriptElement;
